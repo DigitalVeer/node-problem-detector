@@ -1,0 +1,73 @@
+name: Verify NPD behavior on Windows
+on:
+  push:
+    branches: [codex/windows-evidence]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'DigitalVeer/node-problem-detector'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=vendor -buildvcs=false
+      GOPROXY: 'off'
+      CGO_ENABLED: '0'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Preserve repository line endings on the hosted VM
+        run: |
+          git config --global core.autocrlf false
+          "VERIFY_RUNNER=${{ runner.environment }}" >> $env:GITHUB_ENV
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Identify native OS and build unmodified NPD
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,BuildNumber,TotalVisibleMemorySize
+          go version
+          git rev-parse HEAD
+          git diff --exit-code HEAD^ HEAD -- pkg cmd config vendor go.mod go.sum
+          if ($LASTEXITCODE) { throw "Unexpected product diff" }
+          go build -o "$env:RUNNER_TEMP\npd-base.exe" ./cmd/nodeproblemdetector
+      - name: Check existing Windows tests and replay the pre-1416 conversion
+        run: python hack/windows-evidence/check.py lookback
+      - name: Compare native memory gauges and Prometheus output before and after
+        if: always() && !cancelled()
+        run: python hack/windows-evidence/check.py memory
+      - name: Check the published v1.37.0 Windows binary and shipped config
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release download v1.37.0 --repo kubernetes/node-problem-detector --pattern 'node-problem-detector-v1.37.0-windows_amd64.tar.gz' --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE) { throw "Release download failed" }
+          Remove-Item Env:GH_TOKEN
+          python hack/windows-evidence/check.py release
+      - name: Compare shipped and corrected containerd timestamp parsing
+        if: always() && !cancelled()
+        run: python hack/windows-evidence/check.py parser
+      - name: Check Kubernetes Events in three Windows time zones
+        if: always() && !cancelled()
+        run: python hack/windows-evidence/check.py events
+      - name: Inventory existing root-module tests without experimental changes
+        if: always() && !cancelled()
+        run: python hack/windows-evidence/check.py inventory
+      - name: Verify clean source and original time zone
+        if: always() && !cancelled()
+        run: |
+          tzutil /g
+          git status --short
+          git diff --exit-code
