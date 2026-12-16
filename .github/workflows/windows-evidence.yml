@@ -2,6 +2,7 @@ name: Verify NPD behavior on Windows
 on:
   push:
     branches: [codex/windows-evidence]
+    paths: ['hack/windows-evidence/**']
 permissions:
   contents: read
 jobs:
